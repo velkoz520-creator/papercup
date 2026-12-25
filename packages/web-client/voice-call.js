@@ -470,7 +470,6 @@ export class VoiceCall {
   hangup() {
     this._send({ type: 'hangup' });
     this._stopPlayback();
-    this._ambOff();                          // 环境声轨随挂断全停（页面关时 ctx 也会收，双兜底）
     if (this._frameTimer) clearInterval(this._frameTimer);
     if (this.node) { try { this.node.disconnect(); } catch { /* ignore */ } }
     if (this.stream) this.stream.getTracks().forEach((t) => t.stop());
