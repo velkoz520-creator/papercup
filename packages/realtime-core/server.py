@@ -126,6 +126,7 @@ FAREWELL_NEG_RE = re.compile(r"(别挂|不许挂|不准挂|不要挂|不能挂|�
 # V2 流式 TTS 总开关（B6 三保险精神）：SSE 增量→切句→逐段合成下发，首句不再等全量。
 # 出问题 env 置 0 秒回整段老路（代码保留原路径为回落）。
 STREAM_TTS = os.getenv("PAIVOICE_STREAM_TTS", "1") == "1"
+PIPELINED_TTS = os.getenv("PAIVOICE_PIPELINED_TTS", "1") == "1"
 
 _gw_sem = asyncio.Semaphore(1)  # 同一时刻只投递一轮，避免两句转录并发进网关
 
@@ -856,6 +857,42 @@ async def _finish_turn(ws, call: Call) -> None:
         pass  # ws 已断：状态照常收敛，通知尽力而为
 
 
+async def _pipeline_gateway_segments(call: Call, http: aiohttp.ClientSession, turn: dict,
+                                     metrics: dict, on_segment) -> str:
+    if call.closing:
+        raise RuntimeError("Call is closing")
+    segments: asyncio.Queue[str] = asyncio.Queue(maxsize=2)
+
+    async def enqueue(line: str) -> None:
+        await segments.put(line)
+
+    producer = _register_task(call, request_reply(http, turn, metrics, on_segment=enqueue))
+    if producer is None:
+        raise RuntimeError("Call is closing")
+    try:
+        while not producer.done() or not segments.empty():
+            if segments.empty():
+                getter = asyncio.create_task(segments.get())
+                try:
+                    done, _ = await asyncio.wait((producer, getter), return_when=asyncio.FIRST_COMPLETED)
+                    if getter not in done:
+                        await producer  # Surface gateway failures without waiting for a segment.
+                        continue
+                    line = getter.result()
+                finally:
+                    if not getter.done():
+                        getter.cancel()
+                    await asyncio.gather(getter, return_exceptions=True)
+            else:
+                line = segments.get_nowait()
+            await on_segment(line)
+        return await producer
+    finally:
+        if not producer.done():
+            producer.cancel()
+        await asyncio.gather(producer, return_exceptions=True)
+
+
 def _vad_feed(call: Call, pcm: bytes) -> None:
     """喂 VAD 窗口；段闭合即创建后台转写任务。同步轻量（Silero ~0.001 实时率）。
     在 WS 接收循环里跑，不阻塞收流。跨消息残余样本缓冲（闻序 9-06 P1：
@@ -1133,10 +1170,11 @@ async def answer_turn(ws, call: Call, http: aiohttp.ClientSession, pcm: bytes,
                         await send(ws, {"type": "audio_sentence_end", "generation_id": generation})
 
             try:
-                reply = await request_reply(http, {"call_session_id": call.id, "turn_id": turn_id,
-                                                   "transcript": transcript}, metrics,
-                                            on_segment=_emit_segment,
-                                            on_device=None)
+                turn = {"call_session_id": call.id, "turn_id": turn_id, "transcript": transcript}
+                if PIPELINED_TTS:
+                    reply = await _pipeline_gateway_segments(call, http, turn, metrics, _emit_segment)
+                else:
+                    reply = await request_reply(http, turn, metrics, on_segment=_emit_segment)
             except BaseException as e:
                 # 闻序二轮 #6：打断（CancelledError）与网关异常都要存已生成部分——
                 # 只盖取消不盖异常，流中段连接错误时 assistant 落盘仍为零。

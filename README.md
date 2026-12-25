@@ -93,7 +93,8 @@
 ## 六、嘴：流式 TTS + 三重防线
 
 - **流式**（`STREAM_TTS=1`）：网关 SSE 增量 → `ThinkFilter` 剥推理 → `LineSegmenter` 按行切 →
-  每段独立清洗/合成/下发。K 的输出协议一行=一句英文+中文翻译，行即切分单位。
+  每段独立清洗/合成/下发。网关读取与 TTS 合成通过有界队列（最多积压两段）并行，播放顺序不变；
+  `PAIVOICE_PIPELINED_TTS=0` 可退回原先逐段等待的方式。K 的输出协议一行=一句英文+中文翻译，行即切分单位。
 - **清洗防线**：引号内=朗读、引号外=字幕；**引号内纯中文跳读**（他爱引用她的原词，
   "不小心"被念案）；语气中间协议转译各家方言（换厂商只改 `cleanse.py` 的 `_TTS_DIALECT`）。
 - **熔断器**：连续 3 段失败停 90s（字幕照常电话不断）；报错带响应体（401 品种直接可读——
@@ -123,6 +124,7 @@
 | `PAIVOICE_TTS_PROVIDER` / `PAIVOICE_TTS_API_KEY` | `elevenlabs` |
 | `PAIVOICE_ELEVEN_VOICE_ID` / `PAIVOICE_ELEVEN_MODEL` / `PAIVOICE_ELEVEN_STABILITY` | 音色 / `eleven_v4`（2026-10-10 自 v3 升级，标签遵循更强） / 0.0~1.0（仅 v3 生效） |
 | `PAIVOICE_STREAM_TTS` | `1`=流式切分（出问题置 0 秒回整段） |
+| `PAIVOICE_PIPELINED_TTS` | `1`=网关 SSE 与逐段 TTS 并行（默认）；`0`=串行回退 |
 | `PAIVOICE_GATEWAY_URL` / `PAIVOICE_GATEWAY_TOKEN` | 网关快车道 + `API_SECRET` |
 | `PAIVOICE_ARCHIVE_URL` | 网关归档端点 |
 | `PAIVOICE_SB_URL` / `PAIVOICE_SB_KEY` | Supabase（逐轮落盘+指标） |
